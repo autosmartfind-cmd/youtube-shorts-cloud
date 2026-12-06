@@ -1,0 +1,51 @@
+name: Render YouTube Short
+
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: 'Russian narration, one caption per line. Leave empty for the demo.'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shorts-render
+  cancel-in-progress: false
+
+jobs:
+  render:
+    if: ${{ vars.SHORTS_ZERO_BUDGET_CONFIRMED == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install FFmpeg and font when needed
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe || ! fc-list | grep -F 'DejaVu Sans' >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y ffmpeg fonts-dejavu-core
+          fi
+      - name: Install Piper and download the Russian voice
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --no-cache-dir -r requirements.txt
+          mkdir -p .voice
+          .venv/bin/python -m piper.download_voices --data-dir .voice ru_RU-denis-medium
+      - name: Synthesize, render and verify MP4
+        env:
+          SHORT_SCRIPT: ${{ inputs.script }}
+        run: |
+          .venv/bin/python scripts/render.py --script examples/demo.txt \
+            --model .voice/ru_RU-denis-medium.onnx --output dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: youtube-short-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
