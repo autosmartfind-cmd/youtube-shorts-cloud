@@ -3,6 +3,11 @@ name: Render YouTube Short
 on:
   workflow_dispatch:
     inputs:
+      zero_budget_confirmed:
+        description: 'Confirm that paid GitHub Actions overage is blocked'
+        type: boolean
+        default: false
+        required: true
       script:
         description: 'Russian narration, one caption per line. Leave empty for the demo.'
         type: string
@@ -17,7 +22,7 @@ concurrency:
 
 jobs:
   render:
-    if: ${{ vars.SHORTS_ZERO_BUDGET_CONFIRMED == 'true' }}
+    if: ${{ inputs.zero_budget_confirmed }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
