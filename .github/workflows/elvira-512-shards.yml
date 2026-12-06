@@ -1,0 +1,86 @@
+name: Elvira 512 supplemental frames
+on:
+  push:
+    branches:
+      - elvira-512-private-render
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        range: [[40, 54], [54, 68], [68, 82], [82, 96], [96, 110], [110, 124], [124, 138], [138, 152], [152, 166], [166, 180], [180, 194], [194, 202]]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 19
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '1'
+      PYTHONUNBUFFERED: '1'
+      SADTALKER_SHARD_START: ${{ matrix.range[0] }}
+      SADTALKER_SHARD_END: ${{ matrix.range[1] }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install CPU dependencies and verify inputs
+        run: |
+          test "${{ github.event.repository.private }}" = true
+          command -v ffmpeg
+          test "$(sha256sum a_richly_lit_cinematic_portrait_scene_a_fortune.png | cut -d' ' -f1)" = fb7304f286a299714e9d201569d67db8c4c42696e792301e95355c303760fb38
+          test "$(sha256sum elvira-shards/elvira-8s.wav | cut -d' ' -f1)" = 0e8d96b3282298ddc50cba318ccd616b551d896614cae78d7a9b14abe3e58be7
+          pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.1.2+cpu' 'torchvision==0.16.2+cpu'
+          pip install -r elvira-shards/requirements.txt
+      - name: Prepare SadTalker
+        run: |
+          git clone --filter=blob:none https://github.com/OpenTalker/SadTalker.git "$RUNNER_TEMP/SadTalker"
+          cd "$RUNNER_TEMP/SadTalker"
+          git checkout --quiet cd4c0465ae0b54a6f85af57f5c65fec9fe23e7f8
+          git apply "$GITHUB_WORKSPACE/elvira-shards/current-cpu.patch"
+          python "$GITHUB_WORKSPACE/elvira-shards/make-shard.py"
+          mkdir -p checkpoints
+          base=https://github.com/OpenTalker/SadTalker/releases/download/v0.0.2-rc
+          curl -fsSL --retry 2 "$base/SadTalker_V0.0.2_512.safetensors" -o checkpoints/SadTalker_V0.0.2_512.safetensors
+          curl -fsSL --retry 2 "$base/mapping_00109-model.pth.tar" -o checkpoints/mapping_00109-model.pth.tar
+          test "$(sha256sum checkpoints/SadTalker_V0.0.2_512.safetensors | cut -d' ' -f1)" = 0e063f7ff5258240bdb0f7690783a7b1374e6a4a81ce8fa33456f4cd49694340
+          test "$(stat -c %s checkpoints/mapping_00109-model.pth.tar)" = 155779231
+      - name: Render original resolution frames
+        run: |
+          mkdir -p "$RUNNER_TEMP/frames"
+          export SADTALKER_FRAME_DIR="$RUNNER_TEMP/frames"
+          cd "$RUNNER_TEMP/SadTalker"
+          python inference.py --cpu --size 512 --preprocess full --still --batch_size 1 \
+            --expression_scale 0.9 --source_image "$GITHUB_WORKSPACE/a_richly_lit_cinematic_portrait_scene_a_fortune.png" \
+            --driven_audio "$GITHUB_WORKSPACE/elvira-shards/elvira-8s.wav" --result_dir "$RUNNER_TEMP/unused"
+          test "$(find "$RUNNER_TEMP/frames" -name '*.npy' | wc -l)" = "$((SADTALKER_SHARD_END-SADTALKER_SHARD_START))"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: elvira-frame-${{ matrix.range[0] }}
+          path: ${{ runner.temp }}/frames/*.npy
+          if-no-files-found: ignore
+          retention-days: 1
+  collect:
+    if: always()
+    needs: render
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: elvira-frame-*
+          path: collected
+          merge-multiple: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elvira-512-computed-shards
+          path: collected/*.npy
+          if-no-files-found: error
+          retention-days: 1
