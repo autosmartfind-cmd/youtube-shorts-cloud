@@ -1,0 +1,172 @@
+"""Cut narration-length stock scenes, then burn in animated captions and mix music."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import wave
+
+from piper import PiperVoice
+
+from music import underscore
+from render import run, timestamp
+from stock import download, select_clip
+
+
+FPS = 30
+ASS_HEADER = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Caption,DejaVu Sans,78,&H00FFFFFF,&H008EF9F7,&H00161C22,&H75000000,-1,0,0,0,100,100,0,0,1,7,3,2,100,100,490,1
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+
+def ass_time(seconds):
+    value = timestamp(round(seconds * 1000))
+    return f"{int(value[:2])}{value[2:-1]}".replace(",", ".")
+
+
+def caption_groups(line):
+    groups = []
+    current = []
+    for word in line.split():
+        if current and (len(current) == 4 or len(" ".join([*current, word])) > 19):
+            groups.append(current)
+            current = []
+        current.append(word)
+    return groups + [current]
+
+
+def build_captions(line, start, duration, ass, srt):
+    groups = caption_groups(line)
+    weights = [sum(map(len, words)) + len(words) for words in groups]
+    total = sum(weights)
+    consumed = 0
+    for words, weight in zip(groups, weights):
+        begin = start + duration * consumed / total
+        consumed += weight
+        end = start + duration * consumed / total
+        words = [word.upper() for word in words]
+        ms = round((end - begin) * 1000)
+        scale = r"{\fscx88\fscy88\fad(65,65)\t(0,110,\fscx105\fscy105)\t(110,180,\fscx100\fscy100)}"
+        changes = "".join(
+            r"{\1c&HFFFFFF&\t(" + f"{round(ms * i / len(words))},{round(ms * i / len(words)) + 45}" +
+            r",\1c&H8EF9F7&)}" + word + " " for i, word in enumerate(words))
+        ass.append(f"Dialogue: 0,{ass_time(begin)},{ass_time(end)},Caption,,0,0,0,,{scale}{changes}")
+        srt.append(f"{len(srt) + 1}\n{timestamp(round(begin * 1000))} --> "
+                   f"{timestamp(round(end * 1000))}\n{' '.join(words)}")
+
+
+def scenes_from_input(demo, script, topic):
+    if not script.strip():
+        return demo
+    if not topic.strip() and any("|" not in line for line in script.splitlines() if line.strip()):
+        raise SystemExit("Supply a topic or begin each scene with 'search keywords | narration'.")
+    scenes = []
+    for line in script.splitlines():
+        if not line.strip():
+            continue
+        query, separator, narration = line.partition("|")
+        if not separator:
+            query, narration = topic, line
+        scenes.append({"query": query.strip(), "text": " ".join(narration.split())})
+    return scenes
+
+
+def render(scenes, model, output, source):
+    if not 1 <= len(scenes) <= 15:
+        raise SystemExit("Use 1–15 narration scenes.")
+    for scene in scenes:
+        if (not 1 <= len(scene["text"]) <= 170 or not 1 <= len(scene["query"]) <= 120
+                or re.search(r"[{}\\<>\x00-\x1f]", scene["text"])):
+            raise SystemExit("Use plain narration (1–170 characters) and a short query per scene.")
+    key = os.environ.get("PEXELS_API_KEY", "")
+    if source == "pexels" and not key:
+        raise SystemExit("Set the GitHub Actions secret PEXELS_API_KEY for Pexels API mode.")
+    if source == "demo" and any("demo" not in scene for scene in scenes):
+        raise SystemExit("Demo footage matches the bundled script. Select Pexels API for custom scripts.")
+
+    voice = PiperVoice.load(model)
+    rate = voice.config.sample_rate
+    ass, srt, credits, used = [], [], [], set()
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="visual-shorts-") as directory:
+        work = Path(directory)
+        total = 0
+        with wave.open(str(work / "voice.wav"), "wb") as audio:
+            audio.setparams((1, 2, rate, 0, "NONE", "not compressed"))
+            for i, scene in enumerate(scenes):
+                raw = b"".join(chunk.audio_int16_bytes for chunk in voice.synthesize(scene["text"]))
+                frames = len(raw) // 2
+                if not frames:
+                    raise SystemExit(f"Scene {i + 1} has no narration.")
+                shot_frames = (frames * FPS + rate - 1) // rate + 5
+                duration = shot_frames / FPS
+                clip = (scene["demo"] if source == "demo" else
+                        select_clip(scene["query"], duration, used, key))
+                used.add(clip["id"])
+                credits.append(f"{i + 1}. {clip['author']} — {clip['url']}")
+                download(clip, work / "source.mp4")
+                filters = ("scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2,"
+                           "crop=1080:1920,setsar=1,fps=30,format=yuv420p")
+                run("ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", "source.mp4",
+                    "-an", "-filter_threads", "2", "-vf", filters, "-frames:v", str(shot_frames),
+                    "-c:v", "libx264", "-threads", "3", "-preset", "veryfast", "-crf", "19",
+                    f"scene-{i}.mp4", cwd=work)
+                build_captions(scene["text"], total / FPS, frames / rate, ass, srt)
+                audio.writeframes(raw)
+                audio.writeframes(b"\0\0" * (round((total + shot_frames) * rate / FPS)
+                                             - round(total * rate / FPS) - frames))
+                total += shot_frames
+                if total > 179 * FPS:
+                    raise SystemExit("The Short exceeds 179 seconds.")
+        (work / "scenes.txt").write_text("".join(f"file scene-{i}.mp4\n" for i in range(len(scenes))))
+        (work / "captions.ass").write_text(ASS_HEADER + "\n".join(ass) + "\n", encoding="utf-8")
+        underscore(work / "music.wav", total / FPS)
+        mix = ("[1:a]aresample=48000,volume=1.18[voice];"
+               "[2:a]aresample=48000,volume=0.13[bed];"
+               "[voice][bed]amix=inputs=2:duration=first:normalize=0,"
+               "alimiter=limit=0.79:level=false:latency=true[a]")
+        run("ffmpeg", "-v", "error", "-f", "concat", "-safe", "1", "-i", "scenes.txt",
+            "-i", "voice.wav", "-i", "music.wav", "-filter_threads", "2",
+            "-vf", "ass=captions.ass", "-filter_complex", mix, "-map", "0:v:0", "-map", "[a]",
+            "-c:v", "libx264", "-threads", "3", "-preset", "veryfast", "-crf", "21",
+            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "short.mp4", cwd=work)
+        run("ffmpeg", "-v", "error", "-xerror", "-i", "short.mp4", "-f", "null", "-", cwd=work)
+        probe = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-of", "json",
+                               "short.mp4", cwd=work, capture_output=True).stdout)
+        video, audio = probe["streams"]
+        if (video["width"], video["height"], video["codec_name"], audio["codec_name"]) != (
+                1080, 1920, "h264", "aac"):
+            raise SystemExit("Unexpected output dimensions or codecs.")
+        (output / "short.mp4").write_bytes((work / "short.mp4").read_bytes())
+        (output / "short.srt").write_text("\n\n".join(srt) + "\n", encoding="utf-8")
+        (output / "credits.txt").write_text(
+            f"Footage mode: {source}\n" + "\n".join(credits) +
+            "\nPexels License: https://www.pexels.com/license/\n"
+            "Music: original synthesized underscore, CC0 1.0. "
+            "https://creativecommons.org/publicdomain/zero/1.0/\n", encoding="utf-8")
+        print(f"{len(scenes)} shots, {len(srt)} animated captions, {total / FPS:.2f} s")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", choices=("demo", "pexels"), required=True)
+    parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--output", type=Path, default=Path("dist"))
+    args = parser.parse_args()
+    demo = json.loads(Path("examples/visual-demo.json").read_text(encoding="utf-8"))
+    scenes = scenes_from_input(demo, os.environ.get("SHORT_SCRIPT", ""), os.environ.get("SHORT_TOPIC", ""))
+    render(scenes, args.model, args.output, args.source)
+
+
+if __name__ == "__main__":
+    main()

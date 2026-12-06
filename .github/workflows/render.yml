@@ -8,8 +8,20 @@ on:
         type: boolean
         default: false
         required: true
+      footage:
+        description: 'Curated marine demo, live Pexels search, or legacy Russian template'
+        type: choice
+        options:
+          - demo
+          - pexels
+          - legacy
+        default: demo
+      topic:
+        description: 'Pexels search topic when individual scenes omit keywords'
+        type: string
+        required: false
       script:
-        description: 'Russian narration, one caption per line. Leave empty for the demo.'
+        description: 'One scene per line. For Pexels use keywords | narration, or set topic.'
         type: string
         required: false
 
@@ -35,13 +47,30 @@ jobs:
             sudo apt-get update
             sudo apt-get install --no-install-recommends -y ffmpeg fonts-dejavu-core
           fi
-      - name: Install Piper and download the Russian voice
+      - name: Install Piper and download the requested voice
+        env:
+          FOOTAGE: ${{ inputs.footage }}
         run: |
           python3 -m venv .venv
           .venv/bin/pip install --no-cache-dir -r requirements.txt
           mkdir -p .voice
-          .venv/bin/python -m piper.download_voices --data-dir .voice ru_RU-denis-medium
-      - name: Synthesize, render and verify MP4
+          voice=en_US-ljspeech-medium
+          if [[ "$FOOTAGE" == legacy ]]; then
+            voice=ru_RU-denis-medium
+          fi
+          .venv/bin/python -m piper.download_voices --data-dir .voice "$voice"
+      - name: Render English narration and stock footage
+        if: inputs.footage != 'legacy'
+        env:
+          FOOTAGE: ${{ inputs.footage }}
+          SHORT_SCRIPT: ${{ inputs.script }}
+          SHORT_TOPIC: ${{ inputs.topic }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+        run: |
+          .venv/bin/python scripts/render_visual.py --source "$FOOTAGE" \
+            --model .voice/en_US-ljspeech-medium.onnx --output dist
+      - name: Render the legacy Russian template
+        if: inputs.footage == 'legacy'
         env:
           SHORT_SCRIPT: ${{ inputs.script }}
         run: |

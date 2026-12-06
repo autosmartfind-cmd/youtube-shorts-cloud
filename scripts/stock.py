@@ -1,0 +1,53 @@
+"""Select and download Pexels clips without exposing the API key."""
+import json
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request, urlopen
+
+
+def select_clip(query, duration, used, key):
+    for orientation in ("portrait", "landscape"):
+        params = urlencode({"query": query, "orientation": orientation, "per_page": 12})
+        request = Request("https://api.pexels.com/v1/videos/search?" + params,
+                          headers={"Authorization": key, "User-Agent": "ShortsCloud/1.0"})
+        try:
+            with urlopen(request, timeout=20) as response:
+                videos = json.load(response)["videos"]
+        except HTTPError as error:
+            raise SystemExit(f"Pexels search failed (HTTP {error.code}).") from None
+        for video in videos:
+            if video["id"] in used or video["duration"] < duration:
+                continue
+            files = [file for file in video["video_files"]
+                     if file["file_type"] == "video/mp4" and file["width"] and file["height"]
+                     and min(file["width"], file["height"]) >= 540
+                     and max(file["width"], file["height"]) <= 1920]
+            if files:
+                chosen = max(files, key=lambda file: file["width"] * file["height"])
+                return {"id": video["id"], "url": video["url"],
+                        "author": video["user"]["name"], "download": chosen["link"]}
+    raise SystemExit(f"No unused Pexels clip covers this scene: {query}")
+
+
+def download(clip, destination):
+    url = urlsplit(clip["download"])
+    if url.scheme != "https" or url.hostname != "videos.pexels.com":
+        raise SystemExit("Pexels returned an unexpected video host.")
+    limit = 100 * 1024 * 1024
+    request = Request(clip["download"], headers={"User-Agent": "ShortsCloud/1.0"})
+    try:
+        with urlopen(request, timeout=35) as response, Path(destination).open("wb") as out:
+            if int(response.headers.get("Content-Length") or 0) > limit:
+                raise SystemExit("Pexels clip exceeds the 100 MiB download limit.")
+            copy_bounded(response, out, limit)
+    except HTTPError as error:
+        raise SystemExit(f"Pexels clip {clip['id']} download failed (HTTP {error.code}).") from None
+
+
+def copy_bounded(source, destination, limit):
+    while chunk := source.read(256 * 1024):
+        limit -= len(chunk)
+        if limit < 0:
+            raise SystemExit("Pexels clip exceeds the 100 MiB download limit.")
+        destination.write(chunk)
