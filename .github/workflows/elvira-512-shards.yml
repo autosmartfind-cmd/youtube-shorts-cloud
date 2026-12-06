@@ -33,7 +33,10 @@ jobs:
       - name: Install CPU dependencies and verify inputs
         run: |
           test "${{ github.event.repository.private }}" = true
-          command -v ffmpeg
+          if ! command -v ffmpeg; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
           test "$(sha256sum a_richly_lit_cinematic_portrait_scene_a_fortune.png | cut -d' ' -f1)" = fb7304f286a299714e9d201569d67db8c4c42696e792301e95355c303760fb38
           test "$(sha256sum elvira-shards/elvira-8s.wav | cut -d' ' -f1)" = 0e8d96b3282298ddc50cba318ccd616b551d896614cae78d7a9b14abe3e58be7
           pip install --index-url https://download.pytorch.org/whl/cpu 'torch==2.1.2+cpu' 'torchvision==0.16.2+cpu'
