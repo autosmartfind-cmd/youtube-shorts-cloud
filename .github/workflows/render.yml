@@ -16,15 +16,29 @@ on:
           - commons
           - pexels
           - legacy
-        default: demo
+        default: commons
+      language:
+        description: 'Narration and subtitle language'
+        type: choice
+        options:
+          - ru
+          - en
+        default: ru
+      title:
+        description: 'Optional opening title, shown before the narration'
+        type: string
+        required: false
       preset:
-        description: 'Optional English test script for Commons or Pexels'
+        description: 'Optional test script for Commons or Pexels'
         type: choice
         options:
           - none
           - animals
           - space
           - science
+          - turtle
+          - aurora
+          - glacier
         default: none
       topic:
         description: 'Stock footage search topic when individual scenes omit keywords'
@@ -60,26 +74,30 @@ jobs:
       - name: Install Piper and download the requested voice
         env:
           FOOTAGE: ${{ inputs.footage }}
+          SHORT_LANGUAGE: ${{ inputs.language }}
         run: |
           python3 -m venv .venv
           .venv/bin/pip install --no-cache-dir -r requirements.txt
           mkdir -p .voice
           voice=en_US-ljspeech-medium
-          if [[ "$FOOTAGE" == legacy ]]; then
+          if [[ "$FOOTAGE" == legacy || "$SHORT_LANGUAGE" == ru ]]; then
             voice=ru_RU-denis-medium
           fi
           .venv/bin/python -m piper.download_voices --data-dir .voice "$voice"
-      - name: Render English narration and stock footage
+          echo "PIPER_VOICE=$voice" >> "$GITHUB_ENV"
+      - name: Render localized narration and stock footage
         if: inputs.footage != 'legacy'
         env:
           FOOTAGE: ${{ inputs.footage }}
           SHORT_SCRIPT: ${{ inputs.script }}
           SHORT_PRESET: ${{ inputs.preset }}
+          SHORT_LANGUAGE: ${{ inputs.language }}
+          SHORT_TITLE: ${{ inputs.title }}
           SHORT_TOPIC: ${{ inputs.topic }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
         run: |
           .venv/bin/python scripts/render_visual.py --source "$FOOTAGE" --preset "$SHORT_PRESET" \
-            --model .voice/en_US-ljspeech-medium.onnx --output dist
+            --language "$SHORT_LANGUAGE" --model ".voice/$PIPER_VOICE.onnx" --output dist
       - name: Render the legacy Russian template
         if: inputs.footage == 'legacy'
         env:

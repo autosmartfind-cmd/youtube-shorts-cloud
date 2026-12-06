@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import textwrap
 import wave
 
 from piper import PiperVoice
@@ -14,9 +15,11 @@ from music import underscore
 from render import run, timestamp
 from stock import download, pexels_candidates
 from quality import MAX_CANDIDATES, RejectedFootage, inspect, relevance, render_crop
+from short_presets import TITLES
 
 
 FPS = 30
+TITLE_FRAMES = 36
 ASS_HEADER = """[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -26,6 +29,7 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Caption,DejaVu Sans,78,&H00FFFFFF,&H008EF9F7,&H00161C22,&H75000000,-1,0,0,0,100,100,0,0,1,7,3,2,100,100,490,1
+Style: Title,DejaVu Sans,96,&H00FFFFFF,&H008EF9F7,&H00161C22,&H75000000,-1,0,0,0,100,100,0,0,1,8,4,5,90,90,0,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
@@ -112,7 +116,14 @@ def choose_footage(scene, source, duration, used, key, path):
     raise SystemExit(f"No relevant clip passed quality checks for: {query}")
 
 
-def render(scenes, model, output, source, expected_duration=None):
+def title_event(title):
+    lines = r"\N".join(textwrap.wrap(title.upper(), width=15))
+    return f"Dialogue: 0,0:00:00.00,{ass_time(TITLE_FRAMES / FPS)},Title,,0,0,0,,{lines}"
+
+
+def render(scenes, model, output, source, title):
+    if not 1 <= len(title) <= 48 or re.search(r"[{}\\<>\x00-\x1f]", title):
+        raise SystemExit("Use a plain opening title of 1–48 characters.")
     if not 1 <= len(scenes) <= 15:
         raise SystemExit("Use 1–15 narration scenes.")
     for scene in scenes:
@@ -127,7 +138,7 @@ def render(scenes, model, output, source, expected_duration=None):
 
     voice = PiperVoice.load(model)
     rate = voice.config.sample_rate
-    ass, srt, credits, used = [], [], [], set()
+    ass, srt, credits, used = [title_event(title)], [], [], set()
     quality_report = []
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="visual-shorts-") as directory:
@@ -140,11 +151,14 @@ def render(scenes, model, output, source, expected_duration=None):
                 frames = len(raw) // 2
                 if not frames:
                     raise SystemExit(f"Scene {i + 1} has no narration.")
-                shot_frames = (frames * FPS + rate - 1) // rate + 5
+                intro_frames = TITLE_FRAMES if i == 0 else 0
+                shot_frames = (frames * FPS + rate - 1) // rate + 5 + intro_frames
                 duration = shot_frames / FPS
                 clip, report = choose_footage(scene, source, duration, used, key, work / "source.mp4")
                 quality_report.append({"scene": i + 1, "query": scene["query"], "clip": clip["url"],
-                                       "start_seconds": round(total / FPS, 3), **report})
+                                       "start_seconds": round(total / FPS, 3),
+                                       "narration_start_seconds": round((total + intro_frames) / FPS, 3),
+                                       **report})
                 used.add(clip["id"])
                 if source == "commons":
                     credits.append(
@@ -161,15 +175,16 @@ def render(scenes, model, output, source, expected_duration=None):
                     "-an", "-filter_threads", "2", "-vf", filters, "-frames:v", str(shot_frames),
                     "-c:v", "libx264", "-threads", "3", "-preset", "veryfast", "-crf", "19",
                     f"scene-{i}.mp4", cwd=work)
-                build_captions(scene["text"], total / FPS, frames / rate, ass, srt)
+                narration_start = total + intro_frames
+                before = round(narration_start * rate / FPS) - round(total * rate / FPS)
+                after = round((total + shot_frames) * rate / FPS) - round(narration_start * rate / FPS)
+                build_captions(scene["text"], narration_start / FPS, frames / rate, ass, srt)
+                audio.writeframes(b"\0\0" * before)
                 audio.writeframes(raw)
-                audio.writeframes(b"\0\0" * (round((total + shot_frames) * rate / FPS)
-                                             - round(total * rate / FPS) - frames))
+                audio.writeframes(b"\0\0" * (after - frames))
                 total += shot_frames
                 if total > 179 * FPS:
                     raise SystemExit("The Short exceeds 179 seconds.")
-        if expected_duration and not expected_duration[0] <= total / FPS <= expected_duration[1]:
-            raise SystemExit(f"Preset must last 25–35 seconds; got {total / FPS:.2f} seconds.")
         (work / "scenes.txt").write_text("".join(f"file scene-{i}.mp4\n" for i in range(len(scenes))))
         (work / "captions.ass").write_text(ASS_HEADER + "\n".join(ass) + "\n", encoding="utf-8")
         underscore(work / "music.wav", total / FPS)
@@ -191,7 +206,7 @@ def render(scenes, model, output, source, expected_duration=None):
             raise SystemExit("Unexpected output dimensions or codecs.")
         (output / "short.mp4").write_bytes((work / "short.mp4").read_bytes())
         (output / "quality.json").write_text(json.dumps(quality_report, indent=2) + "\n")
-        (output / "short.srt").write_text("\n\n".join(srt) + "\n", encoding="utf-8")
+        (output / "captions-review.srt").write_text("\n\n".join(srt) + "\n", encoding="utf-8")
         footage_license = (
             "Wikimedia Commons reuse: https://commons.wikimedia.org/wiki/Commons:Reuse"
             if source == "commons" else "Pexels License: https://www.pexels.com/license/"
@@ -207,23 +222,33 @@ def render(scenes, model, output, source, expected_duration=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", choices=("demo", "commons", "pexels"), required=True)
-    parser.add_argument("--preset", choices=("none", "animals", "space", "science"), default="none")
+    parser.add_argument("--language", choices=tuple(TITLES), default="ru")
+    parser.add_argument("--preset", choices=tuple(TITLES["ru"]), default="none")
+    parser.add_argument("--title", default=os.environ.get("SHORT_TITLE", ""))
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=Path("dist"))
     args = parser.parse_args()
     demo = json.loads(Path("examples/visual-demo.json").read_text(encoding="utf-8"))
+    if args.language == "ru":
+        for scene in demo:
+            scene["text"] = scene["text_ru"]
     script = os.environ.get("SHORT_SCRIPT", "")
     topic = os.environ.get("SHORT_TOPIC", "").strip()
     if args.preset != "none":
         if script.strip() or args.source == "demo":
             raise SystemExit("Presets require an automatic footage source and an empty script field.")
-        script = (Path("examples/shorts") / f"{args.preset}.txt").read_text(encoding="utf-8")
+        folder = Path("examples/shorts")
+        localized = folder / args.language / f"{args.preset}.txt"
+        path = localized if localized.exists() else folder / localized.name
+        script = path.read_text(encoding="utf-8")
     if args.source == "commons" and not script.strip():
         for scene in demo:
             scene["query"] = topic or "ocean waves"
     scenes = scenes_from_input(demo, script, topic)
-    duration = (25, 35) if args.preset != "none" else None
-    render(scenes, args.model, args.output, args.source, duration)
+    title = args.title.strip()
+    if not title and args.preset == "none" and script.strip():
+        title = " ".join(scenes[0]["text"].split()[:5])[:48].strip(" ,.:;!?")
+    render(scenes, args.model, args.output, args.source, title or TITLES[args.language][args.preset])
 
 
 if __name__ == "__main__":

@@ -20,8 +20,8 @@ class RejectedFootage(ValueError):
 
 def words(text):
     return {
-        re.sub(r"(?<=\w{3})s$", "", word)
-        for word in re.findall(r"[a-z0-9]+", text.lower())
+        re.sub(r"(?<=[a-z]{3})s$", "", word)
+        for word in re.findall(r"[^\W_]+", text.casefold())
         if len(word) > 2 and word not in {"the", "and", "with", "from", "video"}
     }
 
