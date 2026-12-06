@@ -9,10 +9,11 @@ import wave
 
 from piper import PiperVoice
 
-from commons import select_commons_clip
+from commons import commons_candidates
 from music import underscore
 from render import run, timestamp
-from stock import download, select_clip
+from stock import download, pexels_candidates
+from quality import MAX_CANDIDATES, RejectedFootage, inspect, relevance, render_crop
 
 
 FPS = 30
@@ -58,6 +59,8 @@ def build_captions(line, start, duration, ass, srt):
         words = [word.upper() for word in words]
         ms = round((end - begin) * 1000)
         scale = r"{\fscx88\fscy88\fad(65,65)\t(0,110,\fscx105\fscy105)\t(110,180,\fscx100\fscy100)}"
+        if begin == 0:
+            scale = ""
         changes = "".join(
             r"{\1c&HFFFFFF&\t(" + f"{round(ms * i / len(words))},{round(ms * i / len(words)) + 45}" +
             r",\1c&H8EF9F7&)}" + word + " " for i, word in enumerate(words))
@@ -82,7 +85,33 @@ def scenes_from_input(demo, script, topic):
     return scenes
 
 
-def render(scenes, model, output, source):
+def choose_footage(scene, source, duration, used, key, path):
+    query = scene["query"]
+    if source == "demo":
+        clip = scene["demo"]
+        download(clip, path)
+        return clip, inspect(path, duration)
+
+    if source == "commons":
+        candidates = commons_candidates(query, duration, used)
+    else:
+        candidates = list(pexels_candidates(query, duration, used, key))
+    ranked = [(score, clip) for clip in candidates
+              if (score := relevance(clip, query, scene["text"])) is not None]
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    for score, clip in ranked[:MAX_CANDIDATES]:
+        try:
+            download(clip, path)
+            report = inspect(path, duration)
+        except (RejectedFootage, SystemExit, OSError) as error:
+            print(f"Rejected clip {clip['id']}: {error}", flush=True)
+            continue
+        report["query_matches"], report["narration_matches"] = score
+        return clip, report
+    raise SystemExit(f"No relevant clip passed quality checks for: {query}")
+
+
+def render(scenes, model, output, source, expected_duration=None):
     if not 1 <= len(scenes) <= 15:
         raise SystemExit("Use 1–15 narration scenes.")
     for scene in scenes:
@@ -98,6 +127,7 @@ def render(scenes, model, output, source):
     voice = PiperVoice.load(model)
     rate = voice.config.sample_rate
     ass, srt, credits, used = [], [], [], set()
+    quality_report = []
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="visual-shorts-") as directory:
         work = Path(directory)
@@ -111,12 +141,9 @@ def render(scenes, model, output, source):
                     raise SystemExit(f"Scene {i + 1} has no narration.")
                 shot_frames = (frames * FPS + rate - 1) // rate + 5
                 duration = shot_frames / FPS
-                if source == "commons":
-                    clip = select_commons_clip(scene["query"], duration, used)
-                elif source == "pexels":
-                    clip = select_clip(scene["query"], duration, used, key)
-                else:
-                    clip = scene["demo"]
+                clip, report = choose_footage(scene, source, duration, used, key, work / "source.mp4")
+                quality_report.append({"scene": i + 1, "query": scene["query"], "clip": clip["url"],
+                                       "start_seconds": round(total / FPS, 3), **report})
                 used.add(clip["id"])
                 if source == "commons":
                     credits.append(
@@ -128,9 +155,7 @@ def render(scenes, model, output, source):
                     )
                 else:
                     credits.append(f"{i + 1}. {clip['author']} — {clip['url']}")
-                download(clip, work / "source.mp4")
-                filters = ("scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2,"
-                           "crop=1080:1920,setsar=1,fps=30,format=yuv420p")
+                filters = render_crop(report["removed_black_margins_sample_px"]) + ",setsar=1,fps=30,format=yuv420p"
                 run("ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", "source.mp4",
                     "-an", "-filter_threads", "2", "-vf", filters, "-frames:v", str(shot_frames),
                     "-c:v", "libx264", "-threads", "3", "-preset", "veryfast", "-crf", "19",
@@ -142,6 +167,8 @@ def render(scenes, model, output, source):
                 total += shot_frames
                 if total > 179 * FPS:
                     raise SystemExit("The Short exceeds 179 seconds.")
+        if expected_duration and not expected_duration[0] <= total / FPS <= expected_duration[1]:
+            raise SystemExit(f"Preset must last 25–35 seconds; got {total / FPS:.2f} seconds.")
         (work / "scenes.txt").write_text("".join(f"file scene-{i}.mp4\n" for i in range(len(scenes))))
         (work / "captions.ass").write_text(ASS_HEADER + "\n".join(ass) + "\n", encoding="utf-8")
         underscore(work / "music.wav", total / FPS)
@@ -162,6 +189,7 @@ def render(scenes, model, output, source):
                 1080, 1920, "h264", "aac"):
             raise SystemExit("Unexpected output dimensions or codecs.")
         (output / "short.mp4").write_bytes((work / "short.mp4").read_bytes())
+        (output / "quality.json").write_text(json.dumps(quality_report, indent=2) + "\n")
         (output / "short.srt").write_text("\n\n".join(srt) + "\n", encoding="utf-8")
         footage_license = (
             "Wikimedia Commons reuse: https://commons.wikimedia.org/wiki/Commons:Reuse"
@@ -178,17 +206,23 @@ def render(scenes, model, output, source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", choices=("demo", "commons", "pexels"), required=True)
+    parser.add_argument("--preset", choices=("none", "animals", "space", "science"), default="none")
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=Path("dist"))
     args = parser.parse_args()
     demo = json.loads(Path("examples/visual-demo.json").read_text(encoding="utf-8"))
     script = os.environ.get("SHORT_SCRIPT", "")
     topic = os.environ.get("SHORT_TOPIC", "").strip()
+    if args.preset != "none":
+        if script.strip() or args.source == "demo":
+            raise SystemExit("Presets require an automatic footage source and an empty script field.")
+        script = (Path("examples/shorts") / f"{args.preset}.txt").read_text(encoding="utf-8")
     if args.source == "commons" and not script.strip():
         for scene in demo:
             scene["query"] = topic or "ocean waves"
     scenes = scenes_from_input(demo, script, topic)
-    render(scenes, args.model, args.output, args.source)
+    duration = (25, 35) if args.preset != "none" else None
+    render(scenes, args.model, args.output, args.source, duration)
 
 
 if __name__ == "__main__":

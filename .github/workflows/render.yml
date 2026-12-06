@@ -17,6 +17,15 @@ on:
           - pexels
           - legacy
         default: demo
+      preset:
+        description: 'Optional English test script for Commons or Pexels'
+        type: choice
+        options:
+          - none
+          - animals
+          - space
+          - science
+        default: none
       topic:
         description: 'Stock footage search topic when individual scenes omit keywords'
         type: string
@@ -30,7 +39,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: shorts-render
+  group: shorts-render-${{ inputs.preset }}
   cancel-in-progress: false
 
 jobs:
@@ -65,10 +74,11 @@ jobs:
         env:
           FOOTAGE: ${{ inputs.footage }}
           SHORT_SCRIPT: ${{ inputs.script }}
+          SHORT_PRESET: ${{ inputs.preset }}
           SHORT_TOPIC: ${{ inputs.topic }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
         run: |
-          .venv/bin/python scripts/render_visual.py --source "$FOOTAGE" \
+          .venv/bin/python scripts/render_visual.py --source "$FOOTAGE" --preset "$SHORT_PRESET" \
             --model .voice/en_US-ljspeech-medium.onnx --output dist
       - name: Render the legacy Russian template
         if: inputs.footage == 'legacy'

@@ -2,13 +2,14 @@
 import json
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from commons import DOWNLOAD_LIMIT, USER_AGENT
+from quality import MIN_SHORT_SIDE
 
 
-def select_clip(query, duration, used, key):
+def pexels_candidates(query, duration, used, key):
     for orientation in ("portrait", "landscape"):
         params = urlencode({"query": query, "orientation": orientation, "per_page": 12})
         request = Request("https://api.pexels.com/v1/videos/search?" + params,
@@ -23,13 +24,14 @@ def select_clip(query, duration, used, key):
                 continue
             files = [file for file in video["video_files"]
                      if file["file_type"] == "video/mp4" and file["width"] and file["height"]
-                     and min(file["width"], file["height"]) >= 540
+                     and min(file["width"], file["height"]) >= MIN_SHORT_SIDE
                      and max(file["width"], file["height"]) <= 1920]
             if files:
                 chosen = max(files, key=lambda file: file["width"] * file["height"])
-                return {"id": video["id"], "url": video["url"],
+                slug = unquote(urlsplit(video["url"]).path.rstrip("/").split("/")[-1])
+                yield {"id": video["id"], "url": video["url"],
+                       "title": slug.rsplit("-", 1)[0].replace("-", " "),
                         "author": video["user"]["name"], "download": chosen["link"]}
-    raise SystemExit(f"No unused Pexels clip covers this scene: {query}")
 
 
 def download(clip, destination):

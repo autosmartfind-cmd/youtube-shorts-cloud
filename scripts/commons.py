@@ -6,6 +6,8 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+from quality import MIN_SHORT_SIDE
+
 
 USER_AGENT = "ShortsCloud/1.0 (https://github.com/autosmartfind-cmd/youtube-shorts-cloud)"
 DOWNLOAD_LIMIT = 100 * 1024 * 1024
@@ -74,7 +76,7 @@ def licensed_video(page, duration):
     if (info.get("mime") not in {"video/webm", "video/ogg", "application/ogg", "video/mp4"}
             or (info.get("duration") or 0) < duration
             or not 0 < info.get("size", 0) <= DOWNLOAD_LIMIT
-            or min(info.get("width", 0), info.get("height", 0)) < 480
+            or min(info.get("width", 0), info.get("height", 0)) < MIN_SHORT_SIDE
             or urlsplit(info.get("url") or "").hostname != "upload.wikimedia.org"
             or urlsplit(info.get("descriptionurl") or "").hostname != "commons.wikimedia.org"):
         return None
@@ -86,10 +88,10 @@ def licensed_video(page, duration):
     }
 
 
-def select_commons_clip(query, duration, used):
+def commons_candidates(query, duration, used):
     pages = sorted(search(query), key=lambda page: page.get("index", 0))
     clips = [clip for page in pages if page.get("pageid") not in used
              if (clip := licensed_video(page, duration))]
     if not clips:
         raise SystemExit(f"No unused Commons clip with CC0 or CC BY covers this scene: {query}")
-    return next((clip for clip in clips if clip["portrait"]), clips[0])
+    return sorted(clips, key=lambda clip: not clip["portrait"])
