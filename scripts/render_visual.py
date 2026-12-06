@@ -40,7 +40,8 @@ def caption_groups(line):
     groups = []
     current = []
     for word in line.split():
-        if current and (len(current) == 4 or len(" ".join([*current, word])) > 19):
+        if current and (current[-1].endswith((".", "?", "!")) or
+                        len(current) == 4 or len(" ".join([*current, word])) > 19):
             groups.append(current)
             current = []
         current.append(word)

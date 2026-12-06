@@ -93,13 +93,13 @@ def inspect(path, duration):
     if any(margins):
         top, bottom, left, right = margins
         trimmed = frames[:, top:SAMPLE_HEIGHT - bottom, left:SAMPLE_WIDTH - right]
-        height, width = trimmed.shape[1:]
-        if min(width / SAMPLE_WIDTH, height / SAMPLE_HEIGHT) < 0.70:
+        trim_height, trim_width = trimmed.shape[1:]
+        if min(trim_width / SAMPLE_WIDTH, trim_height / SAMPLE_HEIGHT) < 0.70:
             raise RejectedFootage("black bars would require excessive cropping")
         # The render fills the original aspect ratio after removing edge strips.
-        crop_width = min(width, round(height * SAMPLE_WIDTH / SAMPLE_HEIGHT))
-        crop_height = min(height, round(width * SAMPLE_HEIGHT / SAMPLE_WIDTH))
-        x, y = (width - crop_width) // 2, (height - crop_height) // 2
+        crop_width = min(trim_width, round(trim_height * SAMPLE_WIDTH / SAMPLE_HEIGHT))
+        crop_height = min(trim_height, round(trim_width * SAMPLE_HEIGHT / SAMPLE_WIDTH))
+        x, y = (trim_width - crop_width) // 2, (trim_height - crop_height) // 2
         frames = trimmed[:, y:y + crop_height, x:x + crop_width]
         if any(persistent_margins(frames)):
             raise RejectedFootage("persistent black bars remain after trimming")
