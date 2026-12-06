@@ -9,19 +9,20 @@ on:
         default: false
         required: true
       footage:
-        description: 'Curated marine demo, live Pexels search, or legacy Russian template'
+        description: 'Curated demo, live Commons or Pexels search, or legacy Russian template'
         type: choice
         options:
           - demo
+          - commons
           - pexels
           - legacy
         default: demo
       topic:
-        description: 'Pexels search topic when individual scenes omit keywords'
+        description: 'Stock footage search topic when individual scenes omit keywords'
         type: string
         required: false
       script:
-        description: 'One scene per line. For Pexels use keywords | narration, or set topic.'
+        description: 'One scene per line. For Commons or Pexels use keywords | narration, or set topic.'
         type: string
         required: false
 

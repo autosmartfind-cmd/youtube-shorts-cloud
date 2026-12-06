@@ -1,9 +1,11 @@
-"""Select and download Pexels clips without exposing the API key."""
+"""Search Pexels and download clips from supported media hosts."""
 import json
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
+
+from commons import DOWNLOAD_LIMIT, USER_AGENT
 
 
 def select_clip(query, duration, used, key):
@@ -32,22 +34,22 @@ def select_clip(query, duration, used, key):
 
 def download(clip, destination):
     url = urlsplit(clip["download"])
-    if url.scheme != "https" or url.hostname != "videos.pexels.com":
-        raise SystemExit("Pexels returned an unexpected video host.")
-    limit = 100 * 1024 * 1024
-    request = Request(clip["download"], headers={"User-Agent": "ShortsCloud/1.0"})
+    if url.scheme != "https" or url.hostname not in {"videos.pexels.com", "upload.wikimedia.org"}:
+        raise SystemExit("The footage provider returned an unexpected video host.")
+    limit = DOWNLOAD_LIMIT
+    request = Request(clip["download"], headers={"User-Agent": USER_AGENT})
     try:
         with urlopen(request, timeout=35) as response, Path(destination).open("wb") as out:
             if int(response.headers.get("Content-Length") or 0) > limit:
-                raise SystemExit("Pexels clip exceeds the 100 MiB download limit.")
+                raise SystemExit("Video clip exceeds the 100 MiB download limit.")
             copy_bounded(response, out, limit)
     except HTTPError as error:
-        raise SystemExit(f"Pexels clip {clip['id']} download failed (HTTP {error.code}).") from None
+        raise SystemExit(f"Video clip {clip['id']} download failed (HTTP {error.code}).") from None
 
 
 def copy_bounded(source, destination, limit):
     while chunk := source.read(256 * 1024):
         limit -= len(chunk)
         if limit < 0:
-            raise SystemExit("Pexels clip exceeds the 100 MiB download limit.")
+            raise SystemExit("Video clip exceeds the 100 MiB download limit.")
         destination.write(chunk)

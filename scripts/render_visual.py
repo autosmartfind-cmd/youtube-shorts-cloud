@@ -9,6 +9,7 @@ import wave
 
 from piper import PiperVoice
 
+from commons import select_commons_clip
 from music import underscore
 from render import run, timestamp
 from stock import download, select_clip
@@ -92,7 +93,7 @@ def render(scenes, model, output, source):
     if source == "pexels" and not key:
         raise SystemExit("Set the GitHub Actions secret PEXELS_API_KEY for Pexels API mode.")
     if source == "demo" and any("demo" not in scene for scene in scenes):
-        raise SystemExit("Demo footage matches the bundled script. Select Pexels API for custom scripts.")
+        raise SystemExit("Demo footage matches the bundled script. Select Commons or Pexels for custom scripts.")
 
     voice = PiperVoice.load(model)
     rate = voice.config.sample_rate
@@ -110,10 +111,23 @@ def render(scenes, model, output, source):
                     raise SystemExit(f"Scene {i + 1} has no narration.")
                 shot_frames = (frames * FPS + rate - 1) // rate + 5
                 duration = shot_frames / FPS
-                clip = (scene["demo"] if source == "demo" else
-                        select_clip(scene["query"], duration, used, key))
+                if source == "commons":
+                    clip = select_commons_clip(scene["query"], duration, used)
+                elif source == "pexels":
+                    clip = select_clip(scene["query"], duration, used, key)
+                else:
+                    clip = scene["demo"]
                 used.add(clip["id"])
-                credits.append(f"{i + 1}. {clip['author']} — {clip['url']}")
+                if source == "commons":
+                    credits.append(
+                        f"{i + 1}. {clip['title']} — {clip['author']}\n"
+                        f"   Source: {clip['url']}\n"
+                        f"   License: {clip['license']} — {clip['license_url']}\n"
+                        "   Changes: excerpted, cropped to vertical, source audio removed, "
+                        "with captions, narration and music added."
+                    )
+                else:
+                    credits.append(f"{i + 1}. {clip['author']} — {clip['url']}")
                 download(clip, work / "source.mp4")
                 filters = ("scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2,"
                            "crop=1080:1920,setsar=1,fps=30,format=yuv420p")
@@ -149,9 +163,13 @@ def render(scenes, model, output, source):
             raise SystemExit("Unexpected output dimensions or codecs.")
         (output / "short.mp4").write_bytes((work / "short.mp4").read_bytes())
         (output / "short.srt").write_text("\n\n".join(srt) + "\n", encoding="utf-8")
+        footage_license = (
+            "Wikimedia Commons reuse: https://commons.wikimedia.org/wiki/Commons:Reuse"
+            if source == "commons" else "Pexels License: https://www.pexels.com/license/"
+        )
         (output / "credits.txt").write_text(
             f"Footage mode: {source}\n" + "\n".join(credits) +
-            "\nPexels License: https://www.pexels.com/license/\n"
+            f"\n{footage_license}\n"
             "Music: original synthesized underscore, CC0 1.0. "
             "https://creativecommons.org/publicdomain/zero/1.0/\n", encoding="utf-8")
         print(f"{len(scenes)} shots, {len(srt)} animated captions, {total / FPS:.2f} s")
@@ -159,12 +177,17 @@ def render(scenes, model, output, source):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", choices=("demo", "pexels"), required=True)
+    parser.add_argument("--source", choices=("demo", "commons", "pexels"), required=True)
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=Path("dist"))
     args = parser.parse_args()
     demo = json.loads(Path("examples/visual-demo.json").read_text(encoding="utf-8"))
-    scenes = scenes_from_input(demo, os.environ.get("SHORT_SCRIPT", ""), os.environ.get("SHORT_TOPIC", ""))
+    script = os.environ.get("SHORT_SCRIPT", "")
+    topic = os.environ.get("SHORT_TOPIC", "").strip()
+    if args.source == "commons" and not script.strip():
+        for scene in demo:
+            scene["query"] = topic or "ocean waves"
+    scenes = scenes_from_input(demo, script, topic)
     render(scenes, args.model, args.output, args.source)
 
 
