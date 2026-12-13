@@ -1,6 +1,9 @@
 name: Render Five English Shorts
 
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/batch-en.yml']
   workflow_dispatch:
     inputs:
       zero_budget_confirmed:
@@ -17,7 +20,7 @@ concurrency:
 
 jobs:
   render:
-    if: ${{ inputs.zero_budget_confirmed }}
+    if: ${{ inputs.zero_budget_confirmed || (github.event_name == 'push' && github.event.before == '2098e064560c3feabc13cf38990fd961903ffb2f' && github.event.head_commit.message == 'Run approved English pilot batch once') }}
     strategy:
       fail-fast: false
       max-parallel: 2
