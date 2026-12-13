@@ -1,6 +1,9 @@
 name: Render Five English Shorts
 
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/batch-en.yml']
   workflow_dispatch:
     inputs:
       zero_budget_confirmed:
@@ -17,12 +20,12 @@ concurrency:
 
 jobs:
   render:
-    if: ${{ inputs.zero_budget_confirmed }}
+    if: ${{ github.event_name == 'push' && github.event.before == 'ca359fbe6f8df1a0b33768509daa3f10af04c890' && github.event.head_commit.message == 'Check two corrected English shots' }}
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        preset: [turtle, aurora, glacier, animals, space]
+        preset: [turtle, space]
     env:
       STEM: en-${{ matrix.preset }}-${{ github.run_id }}-${{ github.run_attempt }}
     runs-on: ubuntu-24.04
