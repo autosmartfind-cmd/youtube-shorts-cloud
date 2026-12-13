@@ -1,0 +1,63 @@
+name: Render Five English Shorts
+
+on:
+  workflow_dispatch:
+    inputs:
+      zero_budget_confirmed:
+        description: 'Confirm that paid GitHub Actions overage is blocked'
+        type: boolean
+        default: false
+        required: true
+permissions:
+  contents: read
+
+concurrency:
+  group: english-shorts-batch
+  cancel-in-progress: false
+
+jobs:
+  render:
+    if: ${{ inputs.zero_budget_confirmed }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        preset: [turtle, aurora, glacier, animals, space]
+    env:
+      STEM: en-${{ matrix.preset }}-${{ github.run_id }}-${{ github.run_attempt }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install FFmpeg and font when needed
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe || ! fc-list | grep -F 'DejaVu Sans' >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y ffmpeg fonts-dejavu-core
+          fi
+      - name: Install English Piper
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --no-cache-dir -r requirements.txt
+          mkdir -p .voice
+          .venv/bin/python -m piper.download_voices --data-dir .voice en_US-ljspeech-medium
+      - name: Render and inspect MP4
+        run: |
+          set -euo pipefail
+          .venv/bin/python scripts/render_visual.py --source commons --language en --preset "${{ matrix.preset }}" --model .voice/en_US-ljspeech-medium.onnx --output dist
+          cd dist
+          for file in short.mp4 captions-review.srt credits.txt quality.json; do test -s "$file"; done
+          mv short.mp4 "$STEM.mp4"
+          mv captions-review.srt "$STEM-review.srt"
+          mv credits.txt "$STEM-credits.txt"
+          mv quality.json "$STEM-quality.json"
+          ffprobe -v error -show_entries stream=codec_name,width,height,avg_frame_rate,sample_rate:format=duration,size -of json "$STEM.mp4" | tee "$STEM-probe.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.STEM }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
