@@ -155,6 +155,9 @@ def render(scenes, model, output, source, title):
                 shot_frames = (frames * FPS + rate - 1) // rate + 5 + intro_frames
                 duration = shot_frames / FPS
                 clip, report = choose_footage(scene, source, duration, used, key, work / "source.mp4")
+                full_width = (report["source_width"] > report["source_height"] and
+                              scene["query"].lower().startswith(("green sea turtle returning", "aerial green sea turtle", "jupiter great red spot")))
+                report["framing"] = "full_width" if full_width else "vertical_crop"
                 quality_report.append({"scene": i + 1, "query": scene["query"], "clip": clip["url"],
                                        "start_seconds": round(total / FPS, 3),
                                        "narration_start_seconds": round((total + intro_frames) / FPS, 3),
@@ -165,12 +168,14 @@ def render(scenes, model, output, source, title):
                         f"{i + 1}. {clip['title']} — {clip['author']}\n"
                         f"   Source: {clip['url']}\n"
                         f"   License: {clip['license']} — {clip['license_url']}\n"
-                        "   Changes: excerpted, cropped to vertical, source audio removed, "
+                        "   Changes: excerpted, reframed vertically, source audio removed, "
                         "with captions, narration and music added."
                     )
                 else:
                     credits.append(f"{i + 1}. {clip['author']} — {clip['url']}")
                 filters = render_crop(report["removed_black_margins_sample_px"]) + ",setsar=1,fps=30,format=yuv420p"
+                if full_width:
+                    filters = "split=2[bg][fg];[bg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=16:2,eq=brightness=-0.18,scale=1080:1920,setsar=1[base];[fg]scale=1080:-2,setsar=1[front];[base][front]overlay=(W-w)/2:(H-h)/2-70,setsar=1,fps=30,format=yuv420p"
                 run("ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", "source.mp4",
                     "-an", "-filter_threads", "2", "-vf", filters, "-frames:v", str(shot_frames),
                     "-c:v", "libx264", "-threads", "3", "-preset", "veryfast", "-crf", "19",
