@@ -164,6 +164,10 @@ def render(scenes, model, output, source, title):
                                        **report})
                 used.add(clip["id"])
                 if source == "commons":
+                    if "53921478021" in clip["url"] and clip["author"] == "[1]":
+                        clip["author"] = "paramsach (https://www.flickr.com/photos/paramsach/53921478021/)"
+                    if clip["author"].strip("[] ").isdigit():
+                        print("::warning::Check author attribution for " + clip["url"], flush=True)
                     credits.append(
                         f"{i + 1}. {clip['title']} — {clip['author']}\n"
                         f"   Source: {clip['url']}\n"
