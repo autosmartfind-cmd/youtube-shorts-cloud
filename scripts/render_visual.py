@@ -1,5 +1,6 @@
 """Cut narration-length stock scenes, then burn in animated captions and mix music."""
 import argparse
+from subprocess import CalledProcessError
 import json
 import os
 from pathlib import Path
@@ -90,11 +91,37 @@ def scenes_from_input(demo, script, topic):
     return scenes
 
 
+def check_motion(path, duration):
+    """Require a full non-looped excerpt and detect recurring short sequences."""
+    import numpy as np
+    count = round(duration * 30)
+    try:
+        raw = run("ffmpeg", "-v", "error", "-threads", "2", "-i", str(path),
+                  "-an", "-vf", "fps=30,scale=48:32,format=gray",
+                  "-frames:v", str(count), "-f", "rawvideo", "-", capture_output=True).stdout
+    except CalledProcessError as exc:
+        raise RejectedFootage("motion sample failed") from exc
+    frames = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 32, 48)
+    if len(frames) < count:
+        raise RejectedFootage(f"source ends after {len(frames)} of {count} frames")
+    # Compare central content independently of titles and subtitle overlays.
+    x = frames[:, 8:19, :].astype(np.float32)
+    for lag in range(5, min(120, count // 2) + 1):
+        error = np.abs(x[lag:] - x[:-lag]).mean()
+        if error > 3:
+            continue
+        offset = min(6, lag // 2)
+        baseline = np.abs(x[lag-offset:] - x[:-lag+offset]).mean()
+        if baseline > 0.8 and error < baseline * 0.28:
+            raise RejectedFootage(f"repeated motion every {lag / 30:.2f}s")
+
+
 def choose_footage(scene, source, duration, used, key, path):
     query = scene["query"]
     if source == "demo":
         clip = scene["demo"]
         download(clip, path)
+        check_motion(path, duration)
         return clip, inspect(path, duration)
 
     if source == "commons":
@@ -108,6 +135,7 @@ def choose_footage(scene, source, duration, used, key, path):
         try:
             download(clip, path)
             report = inspect(path, duration)
+            check_motion(path, duration)
         except (RejectedFootage, SystemExit, OSError) as error:
             print(f"Rejected clip {clip['id']}: {error}", flush=True)
             continue
@@ -180,7 +208,7 @@ def render(scenes, model, output, source, title):
                 filters = render_crop(report["removed_black_margins_sample_px"]) + ",setsar=1,fps=30,format=yuv420p"
                 if full_width:
                     filters = "split=2[bg][fg];[bg]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=16:2,eq=brightness=-0.18,scale=1080:1920,setsar=1[base];[fg]scale=1080:-2,setsar=1[front];[base][front]overlay=(W-w)/2:(H-h)/2-70,setsar=1,fps=30,format=yuv420p"
-                run("ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", "source.mp4",
+                run("ffmpeg", "-v", "error", "-y", "-i", "source.mp4",
                     "-an", "-filter_threads", "2", "-vf", filters, "-frames:v", str(shot_frames),
                     "-c:v", "libx264", "-threads", "3", "-preset", "veryfast", "-crf", "19",
                     f"scene-{i}.mp4", cwd=work)
@@ -262,3 +290,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
