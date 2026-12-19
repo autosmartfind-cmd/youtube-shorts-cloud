@@ -95,8 +95,8 @@ def main():
     print("Editorial queue:",len(queue),"unique scripts",flush=True)
     if args.mode=="check":
         return
-    if not os.environ.get("PEXELS_API_KEY"):
-        raise SystemExit("Missing Pexels API key.")
+    source = "pexels" if os.environ.get("PEXELS_API_KEY", "").strip() else "commons"
+    print("Footage source:", source, flush=True)
     used,titles,occupied=existing()
     now=datetime.now(KYIV)
     # Leave at least 90 minutes before a public slot to allow encoding and processing.
@@ -125,7 +125,7 @@ def main():
             if remaining<30:
                 break
             try:
-                subprocess.run([sys.executable,"scripts/render_visual.py","--source","pexels","--language","ru","--model",args.model,"--output",tmp],env=env,check=True,timeout=remaining)
+                subprocess.run([sys.executable,"scripts/render_visual.py","--source",source,"--language","ru","--model",args.model,"--output",tmp],env=env,check=True,timeout=remaining)
             except (subprocess.CalledProcessError,subprocess.TimeoutExpired):
                 print("Render rejected; skipping topic:",item["id"],flush=True)
                 continue
