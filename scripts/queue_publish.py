@@ -17,6 +17,35 @@ KYIV = ZoneInfo("Europe/Kyiv")
 QUEUE = Path("content/queue")
 
 
+def validate_retention(item):
+    """Check structural annotations, not the semantic quality of the narration."""
+    key = item["id"]
+    plan = item.get("retention")
+    if not isinstance(plan, dict) or plan.get("version") != 1:
+        raise ValueError("Missing retention plan: " + key)
+    loops = plan.get("loops")
+    if not isinstance(loops, list) or len(loops) < 3:
+        raise ValueError("At least three story loops required: " + key)
+    positions = []
+    for loop in loops:
+        if not isinstance(loop, dict):
+            raise ValueError("Invalid story loop: " + key)
+        for role in ("stakes", "question", "twist", "rehook"):
+            position = loop.get(role)
+            if type(position) is not int:
+                raise ValueError("Missing story beat " + role + ": " + key)
+            positions.append(position)
+    callback = plan.get("callback")
+    if type(callback) is not int:
+        raise ValueError("Missing closing callback: " + key)
+    positions.append(callback)
+    if positions != list(range(1, len(item["scenes"]) + 1)):
+        raise ValueError("Story beats must cover every scene in order: " + key)
+    for loop in loops:
+        if "?" not in item["scenes"][loop["question"] - 1][1]:
+            raise ValueError("Main question must be explicit: " + key)
+
+
 def load_queue():
     records = []
     identifiers = set()
@@ -41,6 +70,7 @@ def load_queue():
                 raise ValueError("Invalid scene length: " + key)
             if any(c in narration for c in "{}\\<>\r\n") or "|" in query:
                 raise ValueError("Invalid scene characters: " + key)
+        validate_retention(item)
         identifiers.add(key)
         titles.add(title.casefold())
         records.append(item)
