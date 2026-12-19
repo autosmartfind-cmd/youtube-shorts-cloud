@@ -41,7 +41,7 @@ def plain_credit(markup):
 @lru_cache(maxsize=16)
 def search(query):
     params = urlencode({
-        "action": "query", "generator": "search", "gsrnamespace": 6, "gsrlimit": 20,
+        "action": "query", "generator": "search", "gsrnamespace": 6, "gsrlimit": 50,
         "gsrsearch": f"{query} filetype:video", "prop": "imageinfo",
         "iiprop": "url|size|mime|extmetadata",
         "iiextmetadatafilter": "LicenseShortName|LicenseUrl|Artist|Attribution|Restrictions",
@@ -112,6 +112,9 @@ def licensed_video(page, duration):
 
 def commons_candidates(query, duration, used):
     pages = sorted(search(query), key=lambda page: page.get("index", 0))
+    if len(query.split()) > 1:
+        seen = {page["pageid"] for page in pages}
+        pages.extend(page for page in search(query.split()[0]) if page["pageid"] not in seen)
     clips = [clip for page in pages if page.get("pageid") not in used
              if (clip := licensed_video(page, duration))]
     if not clips:
