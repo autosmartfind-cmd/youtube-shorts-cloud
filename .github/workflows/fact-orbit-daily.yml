@@ -1,0 +1,83 @@
+name: Fact Orbit daily publisher
+on:
+  push:
+    paths:
+      - '.github/workflows/fact-orbit-daily.yml'
+      - 'scripts/queue_publish.py'
+      - 'scripts/upload_youtube.py'
+  schedule:
+    - cron: '17 0 * * *'
+  workflow_dispatch:
+    inputs:
+      zero_budget_confirmed:
+        description: Confirm paid Actions overage is blocked
+        type: boolean
+        default: false
+        required: true
+      mode:
+        description: Validate one video, upload private test, or schedule eligible queue
+        type: choice
+        options: [validate, private, schedule]
+        default: validate
+      limit:
+        description: Maximum number of videos (1–30)
+        type: number
+        default: 1
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: fact-orbit-publishing
+  cancel-in-progress: false
+jobs:
+  smoke:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check uploader and editorial queue without network credentials
+        run: |
+          python3 -m py_compile scripts/upload_youtube.py scripts/queue_publish.py
+          python3 scripts/queue_publish.py --mode check
+          python3 - <<'PY'
+          import sys
+          from datetime import date
+          sys.path.insert(0,"scripts")
+          from queue_publish import slots
+          s=slots(date(2026,12,20))
+          assert len(s)==30 and s[0].strftime("%H:%M")=="07:00" and s[-1].strftime("%H:%M")=="21:30"
+          print("Schedule verified: 30 Kyiv slots.")
+          PY
+  publish:
+    if: (github.event_name == 'workflow_dispatch' && inputs.zero_budget_confirmed) || (github.event_name == 'schedule' && vars.FACT_ORBIT_AUTO == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 58
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare rendering tools
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg || ! command -v ffprobe || ! fc-list | grep -F 'DejaVu Sans' >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y ffmpeg fonts-dejavu-core
+          fi
+          python3 -m venv .venv
+          .venv/bin/pip install --no-cache-dir -r requirements.txt
+          mkdir -p .voice
+          .venv/bin/python -m piper.download_voices --data-dir .voice ru_RU-denis-medium
+      - name: Process original videos within time and quantity limits
+        env:
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          MODE: ${{ github.event_name == 'schedule' && 'schedule' || inputs.mode }}
+          LIMIT: ${{ github.event_name == 'schedule' && 30 || inputs.limit }}
+        run: |
+          set -euo pipefail
+          .venv/bin/python scripts/queue_publish.py --mode "$MODE" --limit "$LIMIT" --max-minutes 45
