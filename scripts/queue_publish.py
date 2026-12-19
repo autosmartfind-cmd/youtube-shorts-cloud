@@ -152,7 +152,10 @@ def main():
                 break
     print("Successfully completed:",completed,flush=True)
     if not completed:
-        print("No eligible video produced. Check queue, footage and budget.",flush=True)
+        message = "No eligible video produced. Check queue, footage and budget."
+        if args.mode in ("private", "validate"):
+            raise SystemExit(message)
+        print(message, flush=True)
 
 
 if __name__=="__main__":
