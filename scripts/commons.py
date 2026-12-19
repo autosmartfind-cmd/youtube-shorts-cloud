@@ -2,7 +2,8 @@
 from functools import lru_cache
 from html.parser import HTMLParser
 import json
-from urllib.error import HTTPError
+import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
@@ -48,14 +49,35 @@ def search(query):
     })
     request = Request("https://commons.wikimedia.org/w/api.php?" + params,
                       headers={"User-Agent": USER_AGENT})
-    try:
-        with urlopen(request, timeout=25) as response:
-            result = json.load(response)
-    except HTTPError as error:
-        raise SystemExit(f"Wikimedia Commons search failed (HTTP {error.code}).") from None
-    if "error" in result:
-        raise SystemExit(f"Wikimedia Commons search failed: {result['error']['code']}.")
-    return result.get("query", {}).get("pages", [])
+    for attempt, delay in enumerate((5, 15, 0)):
+        try:
+            with urlopen(request, timeout=25) as response:
+                result = json.load(response)
+        except HTTPError as error:
+            if error.code not in {429, 502, 503, 504} or not delay:
+                raise SystemExit(f"Wikimedia Commons search failed (HTTP {error.code}).") from None
+            retry_after = error.headers.get("Retry-After", "")
+            if retry_after:
+                if not retry_after.isdigit() or int(retry_after) > 60:
+                    raise SystemExit("Wikimedia Commons asks to retry later; stopping search.") from None
+                delay = max(delay, int(retry_after))
+            print(f"Commons temporarily unavailable (HTTP {error.code}); retrying in {delay}s.", flush=True)
+            time.sleep(delay)
+            continue
+        except (URLError, TimeoutError):
+            if not delay:
+                raise SystemExit("Wikimedia Commons search timed out.") from None
+            print(f"Commons network unavailable; retrying in {delay}s.", flush=True)
+            time.sleep(delay)
+            continue
+        if "error" not in result:
+            return result.get("query", {}).get("pages", [])
+        code = result["error"].get("code", "unknown")
+        if code not in {"cirrussearch-too-busy-error", "maxlag", "readonly", "ratelimited"} or not delay:
+            raise SystemExit(f"Wikimedia Commons search failed: {code}.")
+        print(f"Commons temporarily unavailable ({code}); retrying in {delay}s.", flush=True)
+        time.sleep(delay)
+    raise SystemExit("Wikimedia Commons search remains unavailable.")
 
 
 def licensed_video(page, duration):
