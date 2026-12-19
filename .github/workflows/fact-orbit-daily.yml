@@ -5,6 +5,7 @@ on:
       - '.github/workflows/fact-orbit-daily.yml'
       - 'scripts/queue_publish.py'
       - 'scripts/upload_youtube.py'
+      - 'scripts/actions_budget.py'
   schedule:
     - cron: '17 0 * * *'
   workflow_dispatch:
@@ -26,6 +27,7 @@ on:
         required: true
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: fact-orbit-publishing
   cancel-in-progress: false
@@ -40,7 +42,8 @@ jobs:
           persist-credentials: false
       - name: Check uploader and editorial queue without network credentials
         run: |
-          python3 -m py_compile scripts/upload_youtube.py scripts/queue_publish.py
+          python3 -m py_compile scripts/upload_youtube.py scripts/queue_publish.py scripts/actions_budget.py
+          python3 scripts/actions_budget.py --self-test
           python3 scripts/queue_publish.py --mode check
           python3 - <<'PY'
           import sys
@@ -54,14 +57,29 @@ jobs:
   publish:
     if: (github.event_name == 'workflow_dispatch' && inputs.zero_budget_confirmed) || (github.event_name == 'schedule' && vars.FACT_ORBIT_AUTO == 'true')
     runs-on: ubuntu-24.04
-    timeout-minutes: 58
+    timeout-minutes: 45
     steps:
+      - name: Start budget clock
+        run: echo "BUDGET_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Estimate remaining repository compute allowance
+        id: budget
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: timeout --kill-after=5s 180s python3 scripts/actions_budget.py
       - name: Prepare rendering tools
+        if: fromJSON(steps.budget.outputs.minutes) >= 10
+        env:
+          DAILY_MINUTES: ${{ steps.budget.outputs.minutes }}
         run: |
           set -euo pipefail
+          END=$((BUDGET_START + DAILY_MINUTES * 60 - 180))
+          echo "BUDGET_END=$END" >> "$GITHUB_ENV"
+          REMAINING=$((END - $(date +%s)))
+          if (( REMAINING < 240 )); then echo "Insufficient time for preparation"; exit 1; fi
+          timeout --kill-after=10s "${REMAINING}s" bash -euo pipefail <<'SETUP'
           if ! command -v ffmpeg || ! command -v ffprobe || ! fc-list | grep -F 'DejaVu Sans' >/dev/null; then
             sudo apt-get update
             sudo apt-get install --no-install-recommends -y ffmpeg fonts-dejavu-core
@@ -70,7 +88,9 @@ jobs:
           .venv/bin/pip install --no-cache-dir -r requirements.txt
           mkdir -p .voice
           .venv/bin/python -m piper.download_voices --data-dir .voice ru_RU-denis-medium
+          SETUP
       - name: Process original videos within time and quantity limits
+        if: fromJSON(steps.budget.outputs.minutes) >= 10
         env:
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
@@ -80,4 +100,6 @@ jobs:
           LIMIT: ${{ github.event_name == 'schedule' && 30 || inputs.limit }}
         run: |
           set -euo pipefail
-          .venv/bin/python scripts/queue_publish.py --mode "$MODE" --limit "$LIMIT" --max-minutes 45
+          REMAINING=$(( (BUDGET_END - $(date +%s)) / 60 ))
+          if (( REMAINING < 3 )); then echo "No time remaining for videos"; exit 0; fi
+          timeout --kill-after=10s "${REMAINING}m" .venv/bin/python scripts/queue_publish.py --mode "$MODE" --limit "$LIMIT" --max-minutes "$((REMAINING-1))"
