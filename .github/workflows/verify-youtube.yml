@@ -1,0 +1,54 @@
+name: Verify Fact Orbit YouTube
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Verify OAuth and target channel without uploading
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys, urllib.parse, urllib.request, urllib.error
+          def stop(message):
+              print(message, file=sys.stderr)
+              sys.exit(1)
+          names = ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN")
+          if any(not os.environ.get(n, "").strip() for n in names):
+              stop("Missing one or more required repository secrets.")
+          def request(url, data=None, headers=None):
+              req = urllib.request.Request(url, data=data, headers=headers or {})
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as e:
+                  stop("Google API request failed: HTTP " + str(e.code) + ". Check credentials and permissions.")
+              except Exception:
+                  stop("Google API request failed. No credentials have been printed.")
+          payload = urllib.parse.urlencode({
+              "client_id": os.environ[names[0]].strip(),
+              "client_secret": os.environ[names[1]].strip(),
+              "refresh_token": os.environ[names[2]].strip(),
+              "grant_type": "refresh_token"
+          }).encode()
+          token = request("https://oauth2.googleapis.com/token", payload, {"Content-Type": "application/x-www-form-urlencoded"})
+          access = token.get("access_token")
+          if not access:
+              stop("OAuth response did not contain an access token.")
+          scopes = set(token.get("scope", "").split())
+          needed = {"https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube.readonly"}
+          if scopes and not needed.issubset(scopes):
+              stop("Required YouTube scopes are missing.")
+          result = request("https://www.googleapis.com/youtube/v3/channels?part=id&mine=true&maxResults=50", headers={"Authorization": "Bearer " + access})
+          expected = "UC1glqmkGimNMPSFpA_rmEjw"
+          ids = [item.get("id") for item in result.get("items", [])]
+          if ids != [expected]:
+              stop("Wrong or ambiguous YouTube channel. No uploads permitted.")
+          print("Verified: Fact Orbit World. No videos uploaded.")
+          PY
