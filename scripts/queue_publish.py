@@ -183,9 +183,7 @@ def main():
     print("Successfully completed:",completed,flush=True)
     if not completed:
         message = "No eligible video produced. Check queue, footage and budget."
-        if args.mode in ("private", "validate"):
-            raise SystemExit(message)
-        print(message, flush=True)
+        raise SystemExit(message)
 
 
 if __name__=="__main__":
