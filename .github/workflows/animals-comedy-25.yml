@@ -1,0 +1,90 @@
+name: Render 25 animal comedy Shorts (no publishing)
+on:
+  push:
+    branches: [animals-comedy-25]
+    paths:
+      - '.github/workflows/animals-comedy-25.yml'
+  workflow_dispatch:
+    inputs:
+      zero_budget_confirmed:
+        description: Confirm paid Actions overage is blocked
+        type: boolean
+        required: true
+        default: false
+      start:
+        description: First episode number
+        type: number
+        default: 1
+      limit:
+        description: Max episodes to attempt
+        type: number
+        default: 25
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: animals-comedy-25
+  cancel-in-progress: false
+
+jobs:
+  render:
+    # The existing automatic production opt-in is required on the requested one-time push.
+    if: (github.event_name == 'push' && vars.FACT_ORBIT_AUTO == 'true') || (github.event_name == 'workflow_dispatch' && inputs.zero_budget_confirmed)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Start budget clock
+        run: echo "BUDGET_START=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Estimate remaining repository compute allowance
+        id: budget
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: timeout --kill-after=5s 180s python3 scripts/actions_budget.py
+      - name: Setup voice and renderer
+        if: fromJSON(steps.budget.outputs.minutes) >= 10
+        env:
+          DAILY_MINUTES: ${{ steps.budget.outputs.minutes }}
+        run: |
+          set -euo pipefail
+          END=$((BUDGET_START + DAILY_MINUTES * 60 - 240))
+          echo "BUDGET_END=$END" >> "$GITHUB_ENV"
+          REMAINING=$((END - $(date +%s)))
+          if (( REMAINING < 240 )); then exit 1; fi
+          timeout --kill-after=10s "${REMAINING}s" bash -euo pipefail <<'SETUP'
+          if ! command -v ffmpeg || ! command -v ffprobe || ! fc-list | grep -F 'DejaVu Sans' >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y ffmpeg fonts-dejavu-core
+          fi
+          python3 -m venv .venv
+          .venv/bin/pip install --no-cache-dir -r requirements.txt
+          mkdir -p .voice
+          .venv/bin/python -m piper.download_voices --data-dir .voice ru_RU-denis-medium
+          .venv/bin/python scripts/render_animals_comedy.py --check
+          SETUP
+      - name: Render individually and verify each completed MP4
+        if: fromJSON(steps.budget.outputs.minutes) >= 10
+        env:
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          START: ${{ github.event_name == 'push' && 1 || inputs.start }}
+          LIMIT: ${{ github.event_name == 'push' && 25 || inputs.limit }}
+        run: |
+          set -euo pipefail
+          .venv/bin/python scripts/render_animals_comedy.py --deadline "$BUDGET_END" --start "$START" --limit "$LIMIT"
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('animal-dist/summary.json') != ''
+        with:
+          name: Animal-Comedy-25-${{ github.run_id }}
+          path: |
+            animal-dist/summary.json
+            animal-dist/*/*.mp4
+            animal-dist/*/*.txt
+            animal-dist/*/*.json
+            animal-dist/*/*.srt
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
